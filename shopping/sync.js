@@ -1,9 +1,11 @@
 /*
  * Shared list sync through Cloud Firestore.
  * One Firestore document per shared list: lists/{CODE}
- *   { items: {id: item}, catalog: {key: entry}, list: {started, bought: []}, history: [] }
+ *   { items: {id: item}, catalog: {key: entry}, list: {started, bought: []}, history: [], inbox: [text] }
  * Local changes are sent as field-level updates (diff against the last known remote state),
  * so two phones editing at the same time do not overwrite each other.
+ * `inbox` holds sentences sent from outside the app (a Siri shortcut appends to it over the
+ * REST API); an open app turns them into list changes and removes them.
  */
 (function () {
   'use strict';
@@ -18,6 +20,8 @@
   var fb = null, db = null, ref = null, unsub = null, sdkPromise = null;
   var hooks = null;
   var status = 'off';
+  var inboxRemove = [];  // handled inbox sentences, removed with the next write
+  var inboxSeen = {};    // handled here and not yet gone from the server
 
   function loadMeta() {
     try { return JSON.parse(localStorage.getItem(META_KEY)) || {}; } catch (e) { return {}; }
@@ -27,6 +31,14 @@
   }
 
   function clone(o) { return o == null ? o : JSON.parse(JSON.stringify(o)); }
+
+  // Splits the inbox off a document: the rest is the list data the app mirrors.
+  function split(raw) {
+    var data = clone(raw) || {};
+    var inbox = Array.isArray(data.inbox) ? data.inbox.filter(function (t) { return typeof t === 'string'; }) : [];
+    delete data.inbox;
+    return { data: data, inbox: inbox };
+  }
 
   // JSON with sorted keys, so equal objects compare equal whatever their key order.
   function stable(v) {
@@ -72,7 +84,7 @@
   function loadSdk() {
     if (!CFG) return Promise.reject(new Error('no-config'));
     if (!sdkPromise) {
-      sdkPromise = import('./firebase.js?v=2').then(function (m) {
+      sdkPromise = import('./firebase.js?v=4').then(function (m) {
         fb = m;
         var app = m.initializeApp(CFG);
         try {
@@ -101,7 +113,7 @@
     if (!ref || !hooks || !base) return;
     var cur = hooks.getShared();
     var ops = diff(base, cur);
-    if (!ops.length) return;
+    if (!ops.length && !inboxRemove.length) return;
     var args = [];
     ops.forEach(function (op) {
       args.push(op.path.length === 1 ? new fb.FieldPath(op.path[0]) : new fb.FieldPath(op.path[0], op.path[1]));
@@ -109,6 +121,10 @@
       else if (op.union) args.push(fb.arrayUnion.apply(null, op.union));
       else args.push(op.value);
     });
+    if (inboxRemove.length) {
+      args.push(new fb.FieldPath('inbox'), fb.arrayRemove.apply(null, inboxRemove));
+      inboxRemove = [];
+    }
     base = clone(cur);
     saveMeta();
     fb.updateDoc.apply(null, [ref].concat(args)).catch(function (e) {
@@ -120,6 +136,8 @@
   function connect() {
     if (!meta.listId || !CFG) return;
     disconnect();
+    inboxRemove = [];
+    inboxSeen = {};
     setStatus('connecting');
     loadSdk().then(function () {
       ref = fb.doc(db, 'lists', meta.listId);
@@ -130,11 +148,15 @@
           return;
         }
         setStatus(snap.metadata.fromCache ? 'offline' : 'online');
-        var data = snap.data();
-        if (base && stable(data) === stable(base)) return;
-        base = clone(data);
-        if (hooks && hooks.onRemote) hooks.onRemote(clone(data));
-        saveMeta();
+        var parts = split(snap.data());
+        var data = parts.data;
+        if (!base || stable(data) !== stable(base)) {
+          base = clone(data);
+          if (hooks && hooks.onRemote) hooks.onRemote(clone(data));
+          saveMeta();
+        }
+        // Only what the server has right now: a cached copy may hold sentences handled long ago.
+        if (!snap.metadata.fromCache) takeInbox(parts.inbox);
       }, function (err) {
         console.warn('sync listen failed', err);
         setStatus('error');
@@ -142,6 +164,32 @@
     }).catch(function (e) {
       console.warn('sync start failed', e);
       setStatus('error');
+    });
+  }
+
+  function takeInbox(inbox) {
+    Object.keys(inboxSeen).forEach(function (t) { if (inbox.indexOf(t) === -1) delete inboxSeen[t]; });
+    var fresh = inbox.filter(function (t) { return !inboxSeen[t]; });
+    if (!fresh.length || !hooks || !hooks.onInbox) return;
+    fresh.forEach(function (t) { inboxSeen[t] = true; });
+    inboxRemove = inboxRemove.concat(fresh);
+    try { hooks.onInbox(fresh.slice()); } catch (e) { console.warn('inbox failed', e); }
+    flush(); // sends the removal even when the sentences changed nothing
+  }
+
+  // The REST request that adds a sentence to the inbox (what the Siri shortcut sends).
+  function inboxUrl() {
+    return 'https://firestore.googleapis.com/v1/projects/' + CFG.projectId + '/databases/(default)/documents:commit?key=' + CFG.apiKey;
+  }
+  function inboxBody(code, text) {
+    return JSON.stringify({
+      writes: [{
+        transform: {
+          document: 'projects/' + CFG.projectId + '/databases/(default)/documents/lists/' + code,
+          fieldTransforms: [{ fieldPath: 'inbox', appendMissingElements: { values: [{ stringValue: text }] } }]
+        },
+        currentDocument: { exists: true }
+      }]
     });
   }
 
@@ -207,7 +255,7 @@
         return withTimeout(fb.getDoc(fb.doc(db, 'lists', code)), 20000);
       }).then(function (snap) {
         if (!snap.exists()) throw new Error('not-found');
-        return snap.data();
+        return split(snap.data()).data;
       });
     },
 
@@ -219,10 +267,33 @@
       connect();
     },
 
+    inboxUrl: inboxUrl,
+    inboxBody: inboxBody,
+
+    // Sends a sentence the way the Siri shortcut does (plain REST, no SDK).
+    sendToInbox: function (text) {
+      if (!CFG || !meta.listId) return Promise.reject(new Error('not-shared'));
+      return withTimeout(fetch(inboxUrl(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain' },
+        body: inboxBody(meta.listId, text)
+      }), 20000).then(function (r) {
+        if (r.ok) return true;
+        return r.text().then(function (t) {
+          var e = new Error('http-' + r.status);
+          e.code = (/PERMISSION_DENIED/.test(t) ? 'permission-denied ' : /NOT_FOUND|FAILED_PRECONDITION/.test(t) ? 'not-found ' : '') + 'http-' + r.status;
+          e.detail = t.slice(0, 300);
+          throw e;
+        });
+      });
+    },
+
     leave: function () {
       disconnect();
       meta = {};
       base = null;
+      inboxRemove = [];
+      inboxSeen = {};
       saveMeta();
       setStatus('off');
     }

@@ -808,3 +808,44 @@ h1 {
 .dot.ok { background: var(--brand-2); }
 .dot.bad { background: var(--danger); }
 .btn:disabled { opacity: .6; }
+
+/* ---------- Siri setup ---------- */
+.siri-steps li { font-size: 15.5px; }
+.siri-steps .kv { display: block; margin-top: 8px; }
+.copy-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+  padding: 7px;
+  border-radius: 12px;
+  background: var(--bg);
+}
+.copy-box code {
+  flex: 1;
+  min-width: 0;
+  padding: 0 6px;
+  direction: ltr;
+  unicode-bidi: isolate;
+  text-align: left;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mini-btn {
+  flex: none;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 700;
+  color: #fff;
+  background: var(--brand);
+}
+.mini-btn.ok { background: var(--brand-2); }
+.mini-btn:active { filter: brightness(.94); }
+.siri-test { margin: 14px 0 0; color: var(--ink); }
+.en { direction: ltr; unicode-bidi: isolate; white-space: nowrap; }

@@ -84,9 +84,10 @@
   }
 
   // Add parsed items [{name, qty}] to the list. Returns {added, updated, dup}
-  function addItems(parsed) {
+  // idPrefix gives ids that every phone derives alike (for sentences that come from Siri).
+  function addItems(parsed, idPrefix) {
     var res = { added: [], updated: [], dup: [] };
-    parsed.forEach(function (p) {
+    parsed.forEach(function (p, i) {
       var name = P.clean(p.name);
       if (!name) return;
       var k = key(name);
@@ -100,7 +101,9 @@
       var entry = catalogEntry(known ? known.name : name);
       entry.added++;
       if (p.qty) entry.lastQty = p.qty;
-      var item = { id: uid(), name: entry.name, qty: p.qty || '', cat: entry.cat, added: Date.now() };
+      var id = idPrefix ? idPrefix + '_' + i : '';
+      if (!id || state.items.some(function (x) { return x.id === id; })) id = uid();
+      var item = { id: id, name: entry.name, qty: p.qty || '', cat: entry.cat, added: Date.now() };
       state.items.push(item);
       res.added.push(item.name);
     });
@@ -356,6 +359,7 @@
       menuItem('newlist', '📝', 'רשימה חדשה', 'הפריטים הקבועים ייכנסו אוטומטית') +
       menuItem('staples', '⭐', 'פריטים קבועים', nStaples ? nStaples + ' פריטים שחוזרים כל שבוע' : 'פריטים שקונים כל שבוע') +
       menuItem('together', '👥', 'רשימה משותפת', Sync && Sync.listId() ? 'משותפת · קוד ' + Sync.formatCode(Sync.listId()) : 'עריכה משותפת עם בני הבית, מכמה טלפונים') +
+      menuItem('siri', '🎙️', 'הוספה עם סירי', '״היי סירי, קניות״, בלי לפתוח את האפליקציה') +
       menuItem('share', '📤', 'שליחת הרשימה כהודעה', 'בוואטסאפ, הודעה או כל אפליקציה') +
       menuItem('voice', '🎤', 'אופן ההקלטה', voiceKb ? 'כרגע: מיקרופון של המקלדת' : 'כרגע: זיהוי דיבור באפליקציה') +
       menuItem('install', '📲', 'התקנה על האייפון', 'הוספת האפליקציה למסך הבית') +
@@ -370,6 +374,7 @@
           else if (a === 'staples') openStaples();
           else if (a === 'share') shareList();
           else if (a === 'together') openTogether();
+          else if (a === 'siri') openSiri();
           else if (a === 'voice') openVoiceSettings();
           else if (a === 'install') openInstallHelp();
           else if (a === 'clear') clearList();
@@ -752,7 +757,7 @@
 
   function syncError(e) {
     var c = (e && (e.code || e.message)) || '';
-    if (/timeout|unavailable|offline|network/i.test(c)) return 'אין חיבור לאינטרנט. נסו שוב כשיש קליטה';
+    if (/timeout|unavailable|offline|network|fetch|load failed/i.test(c)) return 'אין חיבור לאינטרנט. נסו שוב כשיש קליטה';
     if (/not-found/.test(c)) return 'לא מצאתי רשימה עם הקוד הזה. בדקו שהעתקתם את כל הקוד';
     if (/bad-code/.test(c)) return 'הקוד לא תקין. הוא בנוי מ־12 אותיות ומספרים באנגלית';
     if (/permission/.test(c)) return 'אין הרשאה לשמור. צריך לבדוק את ההגדרות ב־Firebase';
@@ -886,6 +891,146 @@
         renderSync();
         closeSheet();
         toast('השיתוף הופסק בטלפון הזה. הרשימה נשארה אצלכם');
+      });
+    });
+  }
+
+  // ---------------- Siri ----------------
+  // A Siri shortcut appends what was said to the shared list's inbox (one REST request);
+  // the app, open on any phone, turns those sentences into list changes.
+  var SIRI_PING = '__בדיקת חיבור__';
+
+  function hashStr(s) {
+    var h = 5381;
+    for (var i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0;
+    return h.toString(36);
+  }
+
+  function onInbox(texts) {
+    var added = [], updated = [], dup = [], bought = [], removed = [], missing = [];
+    texts.forEach(function (text) {
+      if (text === SIRI_PING || !P.clean(text)) return;
+      var r = P.parse(text);
+      if (r.type === 'bought' || r.type === 'remove') {
+        r.items.forEach(function (p) {
+          var it = matchItem(p.name);
+          if (!it) { missing.push(p.name); return; }
+          finishItem(it.id, r.type === 'bought', false);
+          (r.type === 'bought' ? bought : removed).push(it.name);
+        });
+      } else if (r.type === 'add' && r.items.length) {
+        var res = addItems(r.items, 'sv' + hashStr(text));
+        added = added.concat(res.added);
+        updated = updated.concat(res.updated);
+        dup = dup.concat(res.dup);
+      }
+    });
+    if (added.length || updated.length) { save(); render(); }
+    var parts = [];
+    if (added.length) parts.push('נוסף: ' + added.join(', '));
+    if (updated.length) parts.push('עודכן: ' + updated.join(', '));
+    if (bought.length) parts.push('נקנה: ' + bought.join(', '));
+    if (removed.length) parts.push('נמחק: ' + removed.join(', '));
+    if (dup.length) parts.push('כבר ברשימה: ' + dup.join(', '));
+    if (missing.length) parts.push('לא נמצא ברשימה: ' + missing.join(', '));
+    if (!parts.length) return;
+    toast('🎙️ מסירי · ' + parts.join(' · '));
+    flashRows(added.concat(updated));
+  }
+
+  function siriTemplate() {
+    return Sync.inboxBody(Sync.listId(), 'XXX');
+  }
+
+  function copyPlain(text, btn) {
+    var done = function (ok) {
+      if (!btn) return;
+      var label = btn.getAttribute('data-label') || btn.textContent;
+      btn.setAttribute('data-label', label);
+      btn.textContent = ok ? 'הועתק ✓' : 'לא הועתק';
+      btn.classList.toggle('ok', ok);
+      setTimeout(function () { btn.textContent = label; btn.classList.remove('ok'); }, 1800);
+    };
+    var fallback = function () {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;';
+      document.body.appendChild(ta);
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { /* ignore */ }
+      document.body.removeChild(ta);
+      done(ok);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { done(true); }, fallback);
+    } else {
+      fallback();
+    }
+  }
+
+  function copyBox(id, shown) {
+    return '<div class="copy-box"><code>' + esc(shown) + '</code>' +
+      '<button class="mini-btn" type="button" data-copy="' + id + '">העתקה</button></div>';
+  }
+
+  function openSiri() {
+    if (!Sync || !Sync.configured()) { openTogether(); return; }
+    if (!Sync.listId()) {
+      openSheet('<h2 class="sheet-title">הוספה עם סירי 🎙️</h2>' +
+        '<p class="sheet-sub">סירי מוסיפה את הפריטים לרשימה המשותפת, לכן קודם צריך להפעיל רשימה משותפת. אפשר גם אם רק אתם משתמשים בה.</p>' +
+        '<button class="btn primary" id="siriShare">הפעלת רשימה משותפת</button>' +
+        '<button class="btn secondary" data-close-sheet>סגירה</button>', function () {
+        $('siriShare').addEventListener('click', function () { closeSheet(); openTogether(); });
+      });
+      return;
+    }
+    var values = {
+      text: siriTemplate(),
+      url: Sync.inboxUrl(),
+      ctype: 'Content-Type',
+      json: 'application/json'
+    };
+    var html = '<h2 class="sheet-title">הוספה עם סירי 🎙️</h2>' +
+      '<p class="sheet-sub">אומרים ״היי סירי, קניות״ ואז מה שצריך, והפריטים נכנסים לרשימה המשותפת בלי לפתוח את האפליקציה. מגדירים את זה פעם אחת, באפליקציית ״קיצורים״ <span class="en">(Shortcuts)</span>.</p>' +
+      '<ol class="steps siri-steps">' +
+      '<li>פותחים את אפליקציית ״קיצורים״, לוחצים על <b>+</b> וקוראים לקיצור <b>קניות</b>. זו המילה שאומרים לסירי.</li>' +
+      '<li>מוסיפים פעולה: בחיפוש כותבים <b>הכתב</b> ובוחרים <b>הכתבת טקסט</b> <span class="en">(Dictate Text)</span>. אם יש בה בחירת שפה, בוחרים עברית.</li>' +
+      '<li>מוסיפים פעולה <b>טקסט</b> <span class="en">(Text)</span> ומדביקים בה את זה:' + copyBox('text', values.text) +
+      'אחר כך מסמנים בתוך הטקסט את <b dir="ltr">XXX</b>, ובוחרים במקומו <b>טקסט מוכתב</b> <span class="en">(Dictated Text)</span> מהשורה שמעל המקלדת.</li>' +
+      '<li>מוסיפים פעולה: בחיפוש כותבים <b>URL</b> ובוחרים <b>קבלת התוכן של URL</b> <span class="en">(Get Contents of URL)</span>. במקום הכתובת שמופיעה בה מדביקים את זו:' + copyBox('url', values.url) + '</li>' +
+      '<li>פותחים את הפרטים של אותה פעולה (החץ ›) ומגדירים בה:' +
+      '<span class="kv">שיטה: <b dir="ltr">POST</b></span>' +
+      '<span class="kv">כותרות: מוסיפים כותרת אחת. מפתח:</span>' + copyBox('ctype', values.ctype) +
+      '<span class="kv">ערך:</span>' + copyBox('json', values.json) +
+      '<span class="kv">גוף הבקשה: <b>קובץ</b> <span class="en">(File)</span>, ובוחרים בו את <b>טקסט</b></span></li>' +
+      '<li>לוחצים ״סיום״ ומנסים: ״היי סירי, קניות״, וכשסירי מקשיבה: ״חלב, לחם וביצים״.</li>' +
+      '</ol>' +
+      '<p class="note">אפשר גם ״קניתי חלב״ או ״תמחק במבה״. מה שאומרים לסירי נשמר מיד, ונכנס לרשימה ברגע שהאפליקציה פתוחה אצל אחד מכם. כל אחד מגדיר את הקיצור פעם אחת בטלפון שלו.</p>' +
+      '<p class="status-line siri-test" id="siriTest" hidden></p>' +
+      '<div style="height:14px"></div>' +
+      '<button class="btn secondary" id="siriCheck">בדיקת החיבור לסירי</button>' +
+      '<button class="btn secondary" data-close-sheet>סגירה</button>';
+    openSheet(html, function (root) {
+      root.querySelectorAll('[data-copy]').forEach(function (b) {
+        b.addEventListener('click', function () { copyPlain(values[b.getAttribute('data-copy')], b); });
+      });
+      var check = $('siriCheck');
+      var out = $('siriTest');
+      check.addEventListener('click', function () {
+        check.disabled = true;
+        check.textContent = 'בודק…';
+        Sync.sendToInbox(SIRI_PING).then(function () {
+          out.innerHTML = '<span class="dot ok"></span>החיבור עובד. עכשיו נסו את הקיצור עם סירי';
+        }, function (e) {
+          out.innerHTML = '<span class="dot bad"></span>' + esc(syncError(e));
+        }).then(function () {
+          out.hidden = false;
+          check.disabled = false;
+          check.textContent = 'בדיקת החיבור לסירי';
+        });
       });
     });
   }
@@ -1151,7 +1296,7 @@
   renderInstallCard();
 
   if (Sync && els.syncPill) {
-    Sync.init({ getShared: function () { return toShared(state); }, onRemote: onRemote, onStatus: renderSync });
+    Sync.init({ getShared: function () { return toShared(state); }, onRemote: onRemote, onInbox: onInbox, onStatus: renderSync });
     renderSync();
     els.syncPill.addEventListener('click', function () { openTogether(); });
   }

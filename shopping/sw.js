@@ -1,13 +1,18 @@
-/* Offline support: serve the app from cache, refresh it in the background. */
-var CACHE = 'kniyot-v2';
+/*
+ * Offline support.
+ * Pages: network first (so a new version shows up right away), falling back to the
+ * saved copy when there is no connection or it is too slow.
+ * Other files: their URLs carry a version (?v=), so the saved copy is used when present.
+ */
+var CACHE = 'kniyot-v3';
 var ASSETS = [
   './',
   './index.html',
-  './style.css?v=2',
-  './parser.js?v=2',
-  './firebase-config.js?v=2',
-  './sync.js?v=2',
-  './app.js?v=2',
+  './style.css?v=3',
+  './parser.js?v=3',
+  './firebase-config.js?v=3',
+  './sync.js?v=3',
+  './app.js?v=3',
   './firebase.js?v=2',
   './manifest.webmanifest',
   './icons/apple-touch-icon.png',
@@ -16,7 +21,10 @@ var ASSETS = [
 ];
 
 self.addEventListener('install', function (e) {
-  e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(ASSETS); }));
+  e.waitUntil(caches.open(CACHE).then(function (c) {
+    // cache: 'reload' skips the browser's HTTP cache, so we never save an outdated file.
+    return c.addAll(ASSETS.map(function (u) { return new Request(u, { cache: 'reload' }); }));
+  }));
   self.skipWaiting();
 });
 
@@ -28,19 +36,44 @@ self.addEventListener('activate', function (e) {
   );
 });
 
+function fromCache(req) {
+  return caches.open(CACHE).then(function (c) {
+    return c.match(req, { ignoreSearch: true }).then(function (r) {
+      return r || c.match('./index.html') || c.match('./');
+    });
+  });
+}
+
 self.addEventListener('fetch', function (e) {
   var req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
+
+  if (req.mode === 'navigate') {
+    var network = fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' }).then(function (res) {
+      if (res && res.ok) {
+        var copy = res.clone();
+        caches.open(CACHE).then(function (c) { c.put('./index.html', copy); });
+      }
+      return res;
+    });
+    var slow = new Promise(function (resolve) { setTimeout(resolve, 4000); });
+    e.respondWith(
+      Promise.race([network.catch(function () { return null; }), slow]).then(function (res) {
+        if (res && res.ok) return res;
+        return fromCache(req).then(function (cached) { return cached || network; });
+      })
+    );
+    return;
+  }
+
   e.respondWith(
     caches.open(CACHE).then(function (cache) {
       return cache.match(req).then(function (cached) {
-        var network = fetch(req).then(function (res) {
+        if (cached) return cached;
+        return fetch(req).then(function (res) {
           if (res && res.ok) cache.put(req, res.clone());
           return res;
-        }).catch(function () {
-          return cached || (req.mode === 'navigate' ? cache.match('./index.html') : undefined);
         });
-        return cached || network;
       });
     })
   );

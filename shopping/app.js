@@ -742,6 +742,7 @@
   };
 
   function renderSync() {
+    if (!els.syncPill) return;
     var st = Sync ? Sync.status() : 'off';
     if (st === 'off') { els.syncPill.hidden = true; return; }
     els.syncPill.hidden = false;
@@ -1128,15 +1129,32 @@
   });
 
   // ---------------- Start ----------------
+  // Updates first, so a problem further down can never block them.
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    try {
+      var hadController = !!navigator.serviceWorker.controller;
+      // When a new version of the app takes over, reload once to show it.
+      navigator.serviceWorker.addEventListener('controllerchange', function () {
+        if (hadController && !listening && els.sheet.hidden) location.reload();
+      });
+      navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(function (reg) {
+        // iPhone apps are often resumed rather than restarted: look for updates on return too.
+        document.addEventListener('visibilitychange', function () {
+          if (!document.hidden) reg.update().catch(function () { /* offline */ });
+        });
+      }).catch(function () { /* ignore */ });
+    } catch (e) { /* ignore */ }
+  }
+
   learn();
   render();
   renderInstallCard();
 
-  if (Sync) {
+  if (Sync && els.syncPill) {
     Sync.init({ getShared: function () { return toShared(state); }, onRemote: onRemote, onStatus: renderSync });
     renderSync();
+    els.syncPill.addEventListener('click', function () { openTogether(); });
   }
-  els.syncPill.addEventListener('click', function () { openTogether(); });
 
   // Invitation link: ...#join=CODE
   var joinMatch = /join=([A-Za-z0-9-]+)/.exec(location.hash || '');
@@ -1148,14 +1166,6 @@
 
   if (navigator.storage && navigator.storage.persist) {
     navigator.storage.persist().catch(function () { /* ignore */ });
-  }
-  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-    // When a new version of the app takes over, reload once to show it.
-    var hadController = !!navigator.serviceWorker.controller;
-    navigator.serviceWorker.addEventListener('controllerchange', function () {
-      if (hadController && !listening && els.sheet.hidden) location.reload();
-    });
-    navigator.serviceWorker.register('sw.js').catch(function () { /* ignore */ });
   }
 
   // Exposed for tests / debugging.

@@ -753,3 +753,58 @@ h1 {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+/* ---------- Shared list ---------- */
+.sub-line { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin-top: 2px; }
+.sub-line .summary { margin: 0; }
+
+.sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 13px;
+  font-size: 13px;
+  font-weight: 700;
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+.sync-pill i { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.sync-pill.online i { box-shadow: 0 0 0 3px rgba(42, 154, 108, .25); }
+.sync-pill.offline, .sync-pill.connecting { background: var(--line); color: var(--muted); }
+.sync-pill.error, .sync-pill.missing { background: var(--danger-soft); color: var(--danger); }
+
+.code-box {
+  margin: 4px 0 16px;
+  padding: 16px;
+  border-radius: 16px;
+  text-align: center;
+  background: var(--bg);
+}
+.code-box small { display: block; margin-bottom: 6px; font-size: 13px; font-weight: 700; color: var(--muted); }
+.code-box b {
+  display: block;
+  direction: ltr;
+  unicode-bidi: isolate;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 27px;
+  letter-spacing: 2px;
+  -webkit-user-select: all;
+  user-select: all;
+}
+
+.field input.code-input {
+  direction: ltr;
+  text-align: center;
+  text-transform: uppercase;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 21px;
+  letter-spacing: 2px;
+}
+
+.status-line { display: flex; align-items: center; gap: 8px; margin: 0 0 14px; font-size: 15px; color: var(--muted); }
+.dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--faint); }
+.dot.ok { background: var(--brand-2); }
+.dot.bad { background: var(--danger); }
+.btn:disabled { opacity: .6; }

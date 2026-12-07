@@ -8,13 +8,14 @@
   var CAT_BY_ID = {};
   P.CATEGORIES.forEach(function (c) { CAT_BY_ID[c.id] = c; });
 
+  var Sync = window.ShopSync || null;
   var $ = function (id) { return document.getElementById(id); };
   var els = {
     summary: $('summary'), list: $('list'), input: $('addInput'), form: $('addForm'), chips: $('chips'),
     kbHint: $('kbHint'), mic: $('micBtn'), menuBtn: $('menuBtn'), toast: $('toast'), toastMsg: $('toastMsg'),
     toastAction: $('toastAction'), listen: $('listenLayer'), listenText: $('listenText'), listenState: $('listenState'),
     listenDone: $('listenDone'), listenCancel: $('listenCancel'), sheet: $('sheet'), sheetBody: $('sheetBody'),
-    install: $('installCard')
+    install: $('installCard'), syncPill: $('syncPill')
   };
 
   var ICON_CHECK = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M5 12.5l4.2 4.2L19 7" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -50,8 +51,13 @@
   var state = load();
   var leaving = {}; // ids currently animating out
 
-  function save() {
+  function persistLocal() {
     try { localStorage.setItem(STORE, JSON.stringify(state)); } catch (e) { /* storage full / private */ }
+  }
+
+  function save() {
+    persistLocal();
+    if (Sync) Sync.changed();
   }
 
   function learn() {
@@ -312,8 +318,10 @@
 
   // ---------------- Toast ----------------
   var toastTimer;
+  var toastUndo = false;
   function toast(msg, actionLabel, action) {
     clearTimeout(toastTimer);
+    toastUndo = !!actionLabel;
     els.toastMsg.textContent = msg;
     els.toastAction.textContent = actionLabel || '';
     els.toastAction.onclick = function () { hideToast(); if (action) action(); };
@@ -323,7 +331,7 @@
     els.toast.style.animation = '';
     toastTimer = setTimeout(hideToast, actionLabel ? 5000 : 3200);
   }
-  function hideToast() { els.toast.hidden = true; }
+  function hideToast() { els.toast.hidden = true; toastUndo = false; }
 
   // ---------------- Sheets ----------------
   var sheetOnClose = null;
@@ -347,7 +355,8 @@
     var html = '<h2 class="sheet-title">תפריט</h2><ul class="menu">' +
       menuItem('newlist', '📝', 'רשימה חדשה', 'הפריטים הקבועים ייכנסו אוטומטית') +
       menuItem('staples', '⭐', 'פריטים קבועים', nStaples ? nStaples + ' פריטים שחוזרים כל שבוע' : 'פריטים שקונים כל שבוע') +
-      menuItem('share', '📤', 'שליחת הרשימה', 'בוואטסאפ, הודעה או כל אפליקציה') +
+      menuItem('together', '👥', 'רשימה משותפת', Sync && Sync.listId() ? 'משותפת · קוד ' + Sync.formatCode(Sync.listId()) : 'עריכה משותפת עם בני הבית, מכמה טלפונים') +
+      menuItem('share', '📤', 'שליחת הרשימה כהודעה', 'בוואטסאפ, הודעה או כל אפליקציה') +
       menuItem('voice', '🎤', 'אופן ההקלטה', voiceKb ? 'כרגע: מיקרופון של המקלדת' : 'כרגע: זיהוי דיבור באפליקציה') +
       menuItem('install', '📲', 'התקנה על האייפון', 'הוספת האפליקציה למסך הבית') +
       (state.items.length ? menuItem('clear', '🗑️', 'ניקוי הרשימה', 'מחיקת כל הפריטים מהרשימה הנוכחית', 'danger') : '') +
@@ -360,6 +369,7 @@
           if (a === 'newlist') openNewList();
           else if (a === 'staples') openStaples();
           else if (a === 'share') shareList();
+          else if (a === 'together') openTogether();
           else if (a === 'voice') openVoiceSettings();
           else if (a === 'install') openInstallHelp();
           else if (a === 'clear') clearList();
@@ -402,6 +412,9 @@
       var sw = $('edStaple');
       sw.addEventListener('click', function () { staple = !staple; sw.classList.toggle('on', staple); sw.setAttribute('aria-checked', staple); });
       var doSave = function () {
+        var fresh = state.items.filter(function (i) { return i.id === it.id; })[0];
+        if (!fresh) { closeSheet(); toast('הפריט כבר לא ברשימה'); return; }
+        it = fresh;
         var snap = snapshot();
         var name = P.clean($('edName').value) || it.name;
         var qty = P.clean($('edQty').value);
@@ -665,6 +678,217 @@
     $('installMore').addEventListener('click', function (e) { e.preventDefault(); openInstallHelp(); });
   }
 
+  // ---------------- Shared list (several phones) ----------------
+  function toShared(s) {
+    var items = {};
+    s.items.forEach(function (i) { items[i.id] = { id: i.id, name: i.name, qty: i.qty || '', cat: i.cat, added: i.added }; });
+    return JSON.parse(JSON.stringify({ items: items, catalog: s.catalog, list: s.list, history: s.history }));
+  }
+
+  function applyShared(d) {
+    var items = Object.keys(d.items || {}).map(function (k) { return d.items[k]; });
+    items.sort(function (a, b) { return (a.added || 0) - (b.added || 0); });
+    state.items = items;
+    state.catalog = d.catalog || {};
+    state.list = d.list && d.list.started ? { started: d.list.started, bought: d.list.bought || [] } : { started: Date.now(), bought: [] };
+    state.history = d.history || [];
+    Object.keys(leaving).forEach(function (id) {
+      if (!state.items.some(function (i) { return i.id === id; })) delete leaving[id];
+    });
+  }
+
+  // Shared data + what this phone has that the shared list does not.
+  function mergeLocalInto(remote) {
+    var d = JSON.parse(JSON.stringify(remote || {}));
+    d.items = d.items || {};
+    d.catalog = d.catalog || {};
+    var have = {};
+    Object.keys(d.items).forEach(function (id) { have[key(d.items[id].name)] = true; });
+    state.items.forEach(function (i) {
+      var k = key(i.name);
+      if (have[k]) return;
+      have[k] = true;
+      d.items[i.id] = { id: i.id, name: i.name, qty: i.qty || '', cat: i.cat, added: i.added };
+    });
+    Object.keys(state.catalog).forEach(function (k) {
+      var mine = state.catalog[k], theirs = d.catalog[k];
+      if (!theirs) d.catalog[k] = JSON.parse(JSON.stringify(mine));
+      else if (mine.staple && !theirs.staple) theirs.staple = true;
+    });
+    if (!d.list || !d.list.started) d.list = { started: Date.now(), bought: [] };
+    d.history = d.history || [];
+    return d;
+  }
+
+  function onRemote(data) {
+    if (Sync.stable(toShared(state)) === Sync.stable(data)) return;
+    var before = {};
+    state.items.forEach(function (i) { before[i.id] = true; });
+    applyShared(data);
+    persistLocal();
+    learn();
+    render();
+    if (toastUndo) hideToast(); // undo would also undo the other phone's change
+    var added = state.items.filter(function (i) { return !before[i.id]; }).map(function (i) { return i.name; });
+    if (added.length) toast('👥 נוסף לרשימה: ' + added.join(', '));
+  }
+
+  var SYNC_LABELS = {
+    online: 'משותפת',
+    connecting: 'מתחבר…',
+    offline: 'משותפת · אין חיבור',
+    error: 'בעיה בסנכרון',
+    missing: 'הרשימה המשותפת לא נמצאה'
+  };
+
+  function renderSync() {
+    var st = Sync ? Sync.status() : 'off';
+    if (st === 'off') { els.syncPill.hidden = true; return; }
+    els.syncPill.hidden = false;
+    els.syncPill.className = 'sync-pill ' + st;
+    els.syncPill.querySelector('span').textContent = SYNC_LABELS[st] || 'משותפת';
+  }
+
+  function syncError(e) {
+    var c = (e && (e.code || e.message)) || '';
+    if (/timeout|unavailable|offline|network/i.test(c)) return 'אין חיבור לאינטרנט. נסו שוב כשיש קליטה';
+    if (/not-found/.test(c)) return 'לא מצאתי רשימה עם הקוד הזה. בדקו שהעתקתם את כל הקוד';
+    if (/bad-code/.test(c)) return 'הקוד לא תקין. הוא בנוי מ־12 אותיות ומספרים באנגלית';
+    if (/permission/.test(c)) return 'אין הרשאה לשמור. צריך לבדוק את ההגדרות ב־Firebase';
+    if (/no-config/.test(c)) return 'השיתוף עוד לא הוגדר באפליקציה';
+    return 'משהו השתבש. נסו שוב';
+  }
+
+  function appUrl() {
+    return location.origin + location.pathname.replace(/index\.html$/, '');
+  }
+
+  function openTogether(prefillCode) {
+    if (!Sync || !Sync.configured()) {
+      openSheet('<h2 class="sheet-title">רשימה משותפת 👥</h2>' +
+        '<p class="sheet-sub">השיתוף בין טלפונים עוד לא הופעל באפליקציה הזאת.</p>' +
+        '<button class="btn secondary" data-close-sheet>סגירה</button>');
+      return;
+    }
+    if (prefillCode && prefillCode !== Sync.listId()) { openJoin(prefillCode); return; }
+    if (Sync.listId()) { openSharedInfo(false); return; }
+    var html = '<h2 class="sheet-title">רשימה משותפת 👥</h2>' +
+      '<p class="sheet-sub">כשהרשימה משותפת, כל מי שמצטרף רואה אותה, מוסיף פריטים ומסמן מה נקנה, והכול מתעדכן אצל כולם תוך שניות.</p>' +
+      '<button class="btn primary" id="shCreate">שיתוף הרשימה שלי</button>' +
+      '<button class="btn secondary" id="shJoinOpen">קיבלתי קוד, הצטרפות לרשימה</button>' +
+      '<p class="note">מי שמשתף מקבל קוד ושולח אותו בוואטסאפ. מי שמקבל את הקוד מצטרף איתו מהאפליקציה שלו.</p>';
+    openSheet(html, function () {
+      var btn = $('shCreate');
+      btn.addEventListener('click', function () {
+        btn.disabled = true;
+        btn.textContent = 'יוצר רשימה משותפת…';
+        Sync.create(toShared(state)).then(function () {
+          renderSync();
+          openSharedInfo(true);
+        }, function (e) {
+          btn.disabled = false;
+          btn.textContent = 'שיתוף הרשימה שלי';
+          toast(syncError(e));
+        });
+      });
+      $('shJoinOpen').addEventListener('click', function () { openJoin(''); });
+    });
+  }
+
+  function openJoin(prefill) {
+    var browserOnly = isIOS && !isStandalone;
+    var html = '<h2 class="sheet-title">הצטרפות לרשימה משותפת</h2>' +
+      '<p class="sheet-sub">הדביקו כאן את הקוד, או את כל ההודעה שקיבלתם.</p>' +
+      (browserOnly && prefill ? '<p class="note" style="margin:0 0 14px">כדאי קודם להוסיף את האפליקציה למסך הבית, לפתוח אותה משם ולהצטרף מתוכה: לאפליקציה במסך הבית יש זיכרון נפרד מ־Safari. העתיקו את הקוד כדי להדביק אותו שם.</p>' : '') +
+      '<label class="field"><span>קוד הרשימה</span><input id="shCode" class="code-input" dir="ltr" autocapitalize="characters" autocorrect="off" autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX-XXXX" value="' + esc(prefill ? Sync.formatCode(prefill) : '') + '"></label>' +
+      (navigator.clipboard && navigator.clipboard.readText && !prefill ? '<button class="btn secondary" id="shPaste">📋 הדבקה</button>' : '') +
+      (browserOnly && prefill ? '<button class="btn secondary" id="shCopyCode">העתקת הקוד</button>' : '') +
+      '<button class="btn primary" id="shJoin">הצטרפות</button>' +
+      '<p class="note">הפריטים שכבר יש ברשימה שלכם יתווספו לרשימה המשותפת.</p>';
+    openSheet(html, function () {
+      var input = $('shCode');
+      var paste = $('shPaste');
+      if (paste) paste.addEventListener('click', function () {
+        navigator.clipboard.readText().then(function (t) {
+          var c = Sync.parseCode(t);
+          input.value = c ? Sync.formatCode(c) : t;
+        }, function () { input.focus(); });
+      });
+      var copy = $('shCopyCode');
+      if (copy) copy.addEventListener('click', function () { copyText(Sync.formatCode(prefill), 'הקוד הועתק'); });
+      var btn = $('shJoin');
+      btn.addEventListener('click', function () {
+        var code = Sync.parseCode(input.value);
+        if (!code) { toast(syncError({ code: 'bad-code' })); return; }
+        btn.disabled = true;
+        btn.textContent = 'מתחבר…';
+        Sync.fetch(code).then(function (remote) {
+          applyShared(mergeLocalInto(remote));
+          persistLocal();
+          Sync.attach(code, remote);
+          learn();
+          render();
+          renderSync();
+          closeSheet();
+          toast('👥 הצטרפתם לרשימה המשותפת');
+        }, function (e) {
+          btn.disabled = false;
+          btn.textContent = 'הצטרפות';
+          toast(syncError(e));
+        });
+      });
+    });
+  }
+
+  function inviteText() {
+    var code = Sync.listId();
+    return '🛒 הזמנה לרשימת הקניות המשותפת שלנו\n\n' +
+      '1. פותחים את הקישור באייפון ב־Safari ומוסיפים את האפליקציה למסך הבית (כפתור השיתוף ← ״הוספה למסך הבית״):\n' +
+      appUrl() + '#join=' + code + '\n\n' +
+      '2. פותחים את האפליקציה ממסך הבית ← תפריט ⋯ ← ״רשימה משותפת״ ← ״קיבלתי קוד״\n\n' +
+      '3. מדביקים את הקוד:\n' + Sync.formatCode(code);
+  }
+
+  function copyText(text, okMsg) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { toast(okMsg); }, function () { toast('לא הצלחתי להעתיק'); });
+    } else {
+      toast('לא הצלחתי להעתיק');
+    }
+  }
+
+  function openSharedInfo(justCreated) {
+    var st = Sync.status();
+    var statusLine = st === 'online' ? '<span class="dot ok"></span>מחובר. שינויים מתעדכנים אצל כולם'
+      : st === 'error' || st === 'missing' ? '<span class="dot bad"></span>' + SYNC_LABELS[st]
+      : '<span class="dot"></span>אין חיבור כרגע. השינויים יישלחו כשיחזור האינטרנט';
+    var html = '<h2 class="sheet-title">' + (justCreated ? 'הרשימה שלכם משותפת 🎉' : 'רשימה משותפת 👥') + '</h2>' +
+      (justCreated ? '<p class="sheet-sub">עכשיו שלחו את ההזמנה למי שתרצו. מי שמצטרף רואה את אותה רשימה ויכול להוסיף ולסמן פריטים.</p>'
+        : '<p class="status-line">' + statusLine + '</p>') +
+      '<div class="code-box"><small>קוד הרשימה</small><b>' + Sync.formatCode(Sync.listId()) + '</b></div>' +
+      '<button class="btn primary" id="shInvite">📤 שליחת הזמנה בוואטסאפ</button>' +
+      '<button class="btn secondary" id="shCopy">העתקת הקוד</button>' +
+      '<p class="note">איך מצטרפים: מתקינים את האפליקציה, פותחים בה את התפריט ⋯ ← ״רשימה משותפת״ ← ״קיבלתי קוד״, ומדביקים את הקוד.</p>' +
+      '<div style="height:14px"></div><button class="btn danger" id="shLeave">הפסקת השיתוף בטלפון הזה</button>';
+    openSheet(html, function () {
+      $('shInvite').addEventListener('click', function () {
+        var text = inviteText();
+        if (navigator.share) navigator.share({ text: text }).catch(function () { /* cancelled */ });
+        else copyText(text, 'ההזמנה הועתקה');
+      });
+      $('shCopy').addEventListener('click', function () { copyText(Sync.formatCode(Sync.listId()), 'הקוד הועתק'); });
+      var leave = $('shLeave');
+      var armed = false;
+      leave.addEventListener('click', function () {
+        if (!armed) { armed = true; leave.textContent = 'לחצו שוב כדי לאשר'; return; }
+        Sync.leave();
+        renderSync();
+        closeSheet();
+        toast('השיתוף הופסק בטלפון הזה. הרשימה נשארה אצלכם');
+      });
+    });
+  }
+
   // ---------------- Voice ----------------
   var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   var rec = null;
@@ -908,10 +1132,29 @@
   render();
   renderInstallCard();
 
+  if (Sync) {
+    Sync.init({ getShared: function () { return toShared(state); }, onRemote: onRemote, onStatus: renderSync });
+    renderSync();
+  }
+  els.syncPill.addEventListener('click', function () { openTogether(); });
+
+  // Invitation link: ...#join=CODE
+  var joinMatch = /join=([A-Za-z0-9-]+)/.exec(location.hash || '');
+  if (joinMatch) {
+    try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* ignore */ }
+    var joinCode = Sync && Sync.parseCode(joinMatch[1]);
+    if (joinCode) setTimeout(function () { openTogether(joinCode); }, 350);
+  }
+
   if (navigator.storage && navigator.storage.persist) {
     navigator.storage.persist().catch(function () { /* ignore */ });
   }
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    // When a new version of the app takes over, reload once to show it.
+    var hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', function () {
+      if (hadController && !listening && els.sheet.hidden) location.reload();
+    });
     navigator.serviceWorker.register('sw.js').catch(function () { /* ignore */ });
   }
 

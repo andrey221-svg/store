@@ -1,11 +1,14 @@
 /* Offline support: serve the app from cache, refresh it in the background. */
-var CACHE = 'kniyot-v1';
+var CACHE = 'kniyot-v2';
 var ASSETS = [
   './',
   './index.html',
-  './style.css?v=1',
-  './parser.js?v=1',
-  './app.js?v=1',
+  './style.css?v=2',
+  './parser.js?v=2',
+  './firebase-config.js?v=2',
+  './sync.js?v=2',
+  './app.js?v=2',
+  './firebase.js?v=2',
   './manifest.webmanifest',
   './icons/apple-touch-icon.png',
   './icons/icon-192.png',

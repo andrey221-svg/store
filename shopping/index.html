@@ -15,7 +15,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
-<link rel="stylesheet" href="style.css?v=1">
+<link rel="stylesheet" href="style.css?v=2">
 </head>
 <body>
 
@@ -23,7 +23,10 @@
   <div class="top-row">
     <div class="titles">
       <h1>רשימת קניות</h1>
-      <p class="summary" id="summary"></p>
+      <div class="sub-line">
+        <p class="summary" id="summary"></p>
+        <button class="sync-pill" id="syncPill" hidden><i></i><span></span></button>
+      </div>
     </div>
     <button class="icon-btn" id="menuBtn" aria-label="תפריט">
       <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><circle cx="5" cy="12" r="2" fill="currentColor"/><circle cx="12" cy="12" r="2" fill="currentColor"/><circle cx="19" cy="12" r="2" fill="currentColor"/></svg>
@@ -85,7 +88,9 @@
   </div>
 </div>
 
-<script src="parser.js?v=1"></script>
-<script src="app.js?v=1"></script>
+<script src="parser.js?v=2"></script>
+<script src="firebase-config.js?v=2"></script>
+<script src="sync.js?v=2"></script>
+<script src="app.js?v=2"></script>
 </body>
 </html>

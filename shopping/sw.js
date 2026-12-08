@@ -4,15 +4,15 @@
  * saved copy when there is no connection or it is too slow.
  * Other files: their URLs carry a version (?v=), so the saved copy is used when present.
  */
-var CACHE = 'kniyot-v5';
+var CACHE = 'kniyot-v6';
 var ASSETS = [
   './',
   './index.html',
   './style.css?v=4',
-  './parser.js?v=5',
+  './parser.js?v=6',
   './firebase-config.js?v=4',
   './sync.js?v=4',
-  './app.js?v=4',
+  './app.js?v=5',
   './firebase.js?v=4',
   './manifest.webmanifest',
   './icons/apple-touch-icon.png',

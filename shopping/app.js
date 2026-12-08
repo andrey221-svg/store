@@ -61,7 +61,9 @@
   }
 
   function learn() {
-    P.learn(Object.keys(state.catalog).map(function (k) { return state.catalog[k].name; }));
+    var keys = Object.keys(state.catalog);
+    P.learn(keys.map(function (k) { return state.catalog[k].name; }),
+      keys.filter(function (k) { return state.catalog[k].bought > 0; }).map(function (k) { return state.catalog[k].name; }));
   }
 
   function snapshot() { return JSON.stringify(state); }
